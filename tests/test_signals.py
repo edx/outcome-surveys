@@ -33,7 +33,8 @@ class TestOptionalLmsImport(TestCase):
         assert optional_lms_import('outcome_surveys.constants', 'ENROLLMENT_TYPE_B2C') == 'B2C'
 
     def test_returns_none_when_the_lms_package_is_absent(self):
-        assert optional_lms_import(LMS_MODULE, 'CourseEnrollment') is None
+        # The tests install stand-ins for the LMS models outcome_surveys reads, so use a module they do not have.
+        assert optional_lms_import('lms.djangoapps.certificates.models', 'GeneratedCertificate') is None
 
     def test_returns_none_when_an_intermediate_package_is_absent(self):
         # Python reports the missing top-level package, not the full dotted path.

@@ -12,6 +12,7 @@ from outcome_surveys.constants import (
     SEGMENT_LEARNER_PASSED_COURSE_FIRST_TIME_FOLLOW_UP_EVENT_TYPE,
 )
 from outcome_surveys.models import LearnerCourseEvent
+from outcome_surveys.retirement import retired_user_ids_among
 from outcome_surveys.utils import optional_lms_import
 
 track = optional_lms_import('common.djangoapps.track.segment', 'track')
@@ -75,6 +76,10 @@ class Command(BaseCommand):
                 break
 
             processed_event_record_ids = []
+            # Learners who asked to be retired (including those in the cooling-off period) get no survey.
+            retired = retired_user_ids_among(
+                LearnerCourseEvent.objects.filter(id__in=batch_ids).values_list('user_id', flat=True)
+            )
 
             # Re-check already_sent to guard against concurrent sends.
             for follow_up_event in LearnerCourseEvent.objects.filter(
@@ -85,6 +90,14 @@ class Command(BaseCommand):
                 # iteration, so a batch that ends in duplicates must not leave it behind -
                 # otherwise the next iteration re-fetches the same rows forever.
                 last_id = follow_up_event.id
+                if follow_up_event.user_id in retired:
+                    log.info(
+                        "%s Skipping follow up event of a retired user. Id: [%s], User: [%s]",
+                        log_prefix,
+                        follow_up_event.id,
+                        follow_up_event.user_id,
+                    )
+                    continue
                 learner_course = (follow_up_event.user_id, follow_up_event.course_id)
 
                 if learner_course in handled_learner_courses:

@@ -3,7 +3,7 @@ Database models for outcome_surveys.
 """
 import logging
 
-from django.db import models
+from django.db import models, transaction
 from django.db.utils import OperationalError
 from jsonfield import JSONField
 # from django.db import models
@@ -23,7 +23,10 @@ class LearnerCourseEvent(TimeStampedModel):
     """
     Learner Course Event model for tracking passed event sent to learners.
 
-    .. no_pii:
+    .. pii: user_id links the row to a learner; data holds the event properties. Blanked, then deleted on learner
+        retirement (outcome_surveys.signals.retire_learner_outcome_survey_data).
+    .. pii_types: id, other
+    .. pii_retirement: consumer_api
     """
 
     user_id = models.IntegerField()
@@ -51,6 +54,8 @@ class LearnerCourseEvent(TimeStampedModel):
         indexes = [
             models.Index(fields=['follow_up_date']),
             models.Index(fields=['created']),
+            # Learner retirement deletes a learner's events by user_id.
+            models.Index(fields=['user_id'], name='outcome_surveys_lce_user_id'),
         ]
 
     def __str__(self):
@@ -65,28 +70,53 @@ class MultiChoiceResponse(TimeStampedModel):
     """
     Learner's survey response for multi choice questions.
 
-    .. no_pii:
+    .. pii: Usually a shared answer option, but an "Other" answer holds the learner's own text. Answers no other
+        response uses are blanked, then deleted on learner retirement
+        (outcome_surveys.signals.retire_learner_outcome_survey_data).
+    .. pii_types: other
+    .. pii_retirement: consumer_api
     """
 
     answer = models.TextField()
 
     @staticmethod
-    def save_answers(parent, related_field_name, user_choices):
+    def _log_operational_error(parent, related_field_name, user_choices):
+        """
+        Log a database error while storing answers, without the answer text.
+
+        An "Other" answer is the learner's own words.
+        """
+        LOGGER.info(
+            "[OperationalError] Parent: [%s %s], Related Field: [%s], Choices: [%d]",
+            parent.__class__.__name__,
+            parent.pk,
+            related_field_name,
+            len(user_choices),
+        )
+
+    @staticmethod
+    def save_answers(parent, related_field_name, user_choices, lock_answers=False):
         """
         Store answers.
+
+        ``lock_answers`` is the ``enterprise.retirement_receivers_v2`` flag, read once per import run by
+        ``import_survey_data``. With it off, answers are stored as before. With it on, the existing answers are looked
+        up first, then locked by id, in id order, the same way learner retirement locks the answers it deletes
+        (``outcome_surveys.retirement.delete_unused_answers``). Both locking in id order means they cannot deadlock,
+        and only the matching rows are locked (``answer`` has no index, so locking while looking up by text would lock
+        its way through the table). An answer deleted between the lookup and the lock is created again; a link made
+        first is seen by retirement, which then keeps the answer.
         """
+        if lock_answers:
+            MultiChoiceResponse._save_answers_locked(parent, related_field_name, user_choices)
+            return
+
         answers = []
         for user_choice in user_choices:
             try:
                 answer = MultiChoiceResponse.objects.filter(answer=user_choice).first()
             except OperationalError:
-                LOGGER.info(
-                    "[OperationalError] Parent: [%s], Related Field: [%s], User Choice: [%s], User Choices: [%s]",
-                    parent.__class__.__name__,
-                    related_field_name,
-                    user_choice,
-                    user_choices
-                )
+                MultiChoiceResponse._log_operational_error(parent, related_field_name, user_choices)
                 raise
             if answer is None:
                 answer = MultiChoiceResponse.objects.create(answer=user_choice)
@@ -94,6 +124,36 @@ class MultiChoiceResponse(TimeStampedModel):
 
         instance_related_field = getattr(parent, related_field_name)
         instance_related_field.set(answers)
+
+    @staticmethod
+    def _save_answers_locked(parent, related_field_name, user_choices):
+        """
+        Store answers with the found answers locked by id, in id order; see ``save_answers``.
+        """
+        with transaction.atomic():
+            try:
+                found = {
+                    choice: MultiChoiceResponse.objects.filter(answer=choice).values_list('id', flat=True).first()
+                    for choice in user_choices
+                }
+                locked = set(
+                    MultiChoiceResponse.objects.select_for_update()
+                    .filter(id__in=[answer_id for answer_id in found.values() if answer_id is not None])
+                    .order_by('id').values_list('id', flat=True)
+                )
+            except OperationalError:
+                MultiChoiceResponse._log_operational_error(parent, related_field_name, user_choices)
+                raise
+
+            answer_ids = []
+            for choice in user_choices:
+                if found[choice] not in locked:
+                    found[choice] = MultiChoiceResponse.objects.create(answer=choice).id
+                    locked.add(found[choice])
+                answer_ids.append(found[choice])
+
+            instance_related_field = getattr(parent, related_field_name)
+            instance_related_field.set(answer_ids)
 
     class Meta:
         """
@@ -113,7 +173,10 @@ class CourseReflection(TimeStampedModel):
     """
     Learner's reflections about a Course.
 
-    .. no_pii:
+    .. pii: lms_enrollment_id links the response to a learner, and the answers include free text. Blanked, then
+        deleted on learner retirement (outcome_surveys.signals.retire_learner_outcome_survey_data).
+    .. pii_types: id, other
+    .. pii_retirement: consumer_api
     """
 
     survey_id = models.IntegerField()
@@ -158,9 +221,9 @@ class CourseReflection(TimeStampedModel):
     )
 
     @classmethod
-    def save_response(cls, response):
+    def save_response(cls, response, lock_answers=False):
         """
-        Save a survey response.
+        Save a survey response. ``lock_answers``: see ``MultiChoiceResponse.save_answers``.
         """
         survey_response = response.copy()
 
@@ -180,8 +243,10 @@ class CourseReflection(TimeStampedModel):
             defaults=survey_response
         )
 
-        MultiChoiceResponse.save_answers(course_reflection, 'online_learning_goals', online_learning_goals)
-        MultiChoiceResponse.save_answers(course_reflection, 'goal_decisions', goal_decisions)
+        MultiChoiceResponse.save_answers(
+            course_reflection, 'online_learning_goals', online_learning_goals, lock_answers,
+        )
+        MultiChoiceResponse.save_answers(course_reflection, 'goal_decisions', goal_decisions, lock_answers)
 
     class Meta:
         """
@@ -207,7 +272,10 @@ class CourseGoal(TimeStampedModel):
     """
     Learner's feedback about course goal.
 
-    .. no_pii:
+    .. pii: lms_enrollment_id links the response to a learner, and the answers include free text. Blanked, then
+        deleted on learner retirement (outcome_surveys.signals.retire_learner_outcome_survey_data).
+    .. pii_types: id, other
+    .. pii_retirement: consumer_api
     """
 
     survey_id = models.IntegerField()
@@ -276,9 +344,9 @@ class CourseGoal(TimeStampedModel):
     )
 
     @classmethod
-    def save_response(cls, response):
+    def save_response(cls, response, lock_answers=False):
         """
-        Save a survey response.
+        Save a survey response. ``lock_answers``: see ``MultiChoiceResponse.save_answers``.
         """
         survey_response = response.copy()
 
@@ -304,7 +372,7 @@ class CourseGoal(TimeStampedModel):
             defaults=survey_response
         )
 
-        MultiChoiceResponse.save_answers(course_goal, 'online_learning_goals', online_learning_goals)
+        MultiChoiceResponse.save_answers(course_goal, 'online_learning_goals', online_learning_goals, lock_answers)
 
     class Meta:
         """

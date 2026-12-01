@@ -33,6 +33,11 @@ class OutcomeSurveysConfig(AppConfig):
                         PluginSignals.SIGNAL_PATH: 'openedx.core.djangoapps.signals.signals.COURSE_CERT_AWARDED',
                         PluginSignals.RECEIVER_FUNC_NAME: 'schedule_course_certificate_awarded_follow_up_segment_event',
                     },
+                    {
+                        PluginSignals.SIGNAL_PATH: 'openedx.core.djangoapps.user_api.accounts.signals'
+                                                   '.USER_RETIRE_LMS_CRITICAL',
+                        PluginSignals.RECEIVER_FUNC_NAME: 'retire_learner_outcome_survey_data',
+                    },
                 ],
             },
         },
