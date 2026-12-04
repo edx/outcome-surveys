@@ -15,6 +15,7 @@ from snowflake.connector import DictCursor
 
 from outcome_surveys.constants import SEGMENT_LEARNER_ACHIEVED_LEARNING_TIME_EVENT_TYPE
 from outcome_surveys.models import LearnerCourseEvent
+from outcome_surveys.retirement import retired_user_ids_among
 from outcome_surveys.utils import optional_lms_import
 
 track = optional_lms_import('common.djangoapps.track.segment', 'track')
@@ -188,10 +189,15 @@ class Command(BaseCommand):
             log.info('%s Processing [%s] rows', log_prefix, len(rows_chunk))
 
             triggered_event_records = []
+            # Learner retirement deletes a learner's events, so the query no longer filters them out.
+            retired = retired_user_ids_among(row['USER_ID'] for row in rows_chunk)
             for row in rows_chunk:
                 log.info('%s Processing %s', log_prefix, row)
 
                 user_id = row['USER_ID']
+                if user_id in retired:
+                    log.info('%s Skipping retired user [%s].', log_prefix, user_id)
+                    continue
                 course_key = row['COURSE_KEY']
                 courserun_key = row['COURSERUN_KEY']
                 course_title = row['COURSERUN_TITLE']
