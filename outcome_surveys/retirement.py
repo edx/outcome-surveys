@@ -11,8 +11,10 @@ Multiple-choice answers are ``MultiChoiceResponse`` rows shared by all responses
 "Other" answer stores the learner's own text there too. So after the responses are deleted, the answer rows they used
 that no other response uses any more are deleted as well; rows other responses still use are kept.
 ``MultiChoiceResponse.save_answers`` creates them again when needed. The links are read from the model metadata, so a
-many-to-many field added later is covered. Answers are locked by id, in id order, before they are deleted, and
-``save_answers`` locks the answers it links the same way, so the two neither race nor deadlock.
+many-to-many field added later is covered. An answer a re-imported response replaced (such as a changed "Other" text)
+is no longer linked to any response, so retirement cannot find it; ``import_survey_data`` deletes those
+(``delete_all_unused_answers``). Answers are locked by id, in id order, before they are deleted, and ``save_answers``
+locks the answers it links the same way, so the two neither race nor deadlock.
 
 Before a row is deleted, its free text (and the event ``data``) is blanked: the data warehouse replicates deletes as
 soft deletes and keeps a row's last values (tech spec rule R1).
@@ -22,6 +24,9 @@ edx-enterprise and learner-pathway-progress.
 
 Retirement keeps the learner's ``auth_user`` row, so the paths that create survey data skip retired learners
 (``is_user_retired`` and ``retired_user_ids_among``), or they would add the deleted rows back.
+
+Learners retired before the receiver was turned on are handled by the ``retire_survey_data_backlog`` command
+(``retirement_request_user_ids``, ``survey_data_owners`` and ``retirement_states``).
 """
 from django.db import transaction
 
@@ -30,6 +35,11 @@ from outcome_surveys.utils import optional_lms_import
 
 CourseEnrollment = optional_lms_import('common.djangoapps.student.models', 'CourseEnrollment')
 UserRetirementRequest = optional_lms_import('openedx.core.djangoapps.user_api.models', 'UserRetirementRequest')
+UserRetirementStatus = optional_lms_import('openedx.core.djangoapps.user_api.models', 'UserRetirementStatus')
+
+# Ids per query when the backlog command looks up events, enrollments and retirement states, and answers per
+# transaction when unused answers are deleted.
+LOOKUP_CHUNK_SIZE = 1000
 
 # Free-text and answer fields blanked before a response is deleted.
 COURSE_REFLECTION_TEXT_FIELDS = ('help_reach_goal', 'course_experience')
@@ -130,6 +140,19 @@ def _answer_ids_still_used(answer_ids):
     return used
 
 
+def unused_answer_ids():
+    """
+    Return the ids of the ``MultiChoiceResponse`` answers that no response links to.
+
+    An answer is left like this when a re-imported response replaced it, for example a changed "Other" text.
+    """
+    unused = MultiChoiceResponse.objects.order_by()
+    for relation in _answer_relations():
+        column = f'{relation.field.m2m_reverse_field_name()}_id'
+        unused = unused.exclude(id__in=relation.field.remote_field.through.objects.values(column))
+    return set(unused.values_list('id', flat=True))
+
+
 def delete_unused_answers(answer_ids):
     """
     Blank, then delete, those of ``answer_ids`` that no response links to. Returns the number of answers deleted.
@@ -146,6 +169,16 @@ def delete_unused_answers(answer_ids):
         )
         unused = MultiChoiceResponse.objects.filter(id__in=candidates - _answer_ids_still_used(candidates))
         return _blank_and_delete(MultiChoiceResponse, unused, MULTI_CHOICE_RESPONSE_TEXT_FIELDS)
+
+
+def delete_all_unused_answers():
+    """
+    Blank, then delete, every answer that no response links to, ``LOOKUP_CHUNK_SIZE`` answers per transaction.
+
+    Returns the number of answers deleted. Batches keep each transaction, and the locks it holds, small, which matters
+    for the first run, when answers left unlinked by all earlier edits are deleted.
+    """
+    return sum(delete_unused_answers(chunk) for chunk in _chunks(sorted(unused_answer_ids())))
 
 
 def retire_learner_survey_data(user_id):
@@ -179,3 +212,78 @@ def retire_learner_survey_data(user_id):
         'course_goals': goals_deleted,
         'answers': answers_deleted,
     }
+
+
+def _chunks(ids):
+    ids = list(ids)
+    for start in range(0, len(ids), LOOKUP_CHUNK_SIZE):
+        yield ids[start:start + LOOKUP_CHUNK_SIZE]
+
+
+def retirement_request_user_ids():
+    """
+    Return the ids of all users who asked to be retired. Only call this in the LMS.
+    """
+    return list(UserRetirementRequest.objects.order_by('user_id').values_list('user_id', flat=True))
+
+
+def survey_data_owners(user_ids):
+    """
+    Return ``{user_id: [lms_enrollment_id, ...]}`` for those of ``user_ids`` who have survey data.
+
+    Reads only these users' events, enrollments and responses, ``LOOKUP_CHUNK_SIZE`` users at a time. A learner with
+    only follow-up events maps to an empty list. Outside the LMS, only events are found.
+    """
+    owners = {}
+    for chunk in _chunks(user_ids):
+        events = LearnerCourseEvent.objects.filter(user_id__in=chunk).order_by()
+        for user_id in events.values_list('user_id', flat=True).distinct():
+            owners.setdefault(user_id, set())
+        if CourseEnrollment is None:
+            continue
+        enrollment_owners = dict(CourseEnrollment.objects.filter(user_id__in=chunk).values_list('id', 'user_id'))
+        for enrollment_chunk in _chunks(enrollment_owners):
+            for model in (CourseReflection, CourseGoal):
+                responses = model.objects.filter(lms_enrollment_id__in=enrollment_chunk).order_by()
+                for enrollment_id in responses.values_list('lms_enrollment_id', flat=True).distinct():
+                    owners.setdefault(enrollment_owners[enrollment_id], set()).add(enrollment_id)
+    return {user_id: sorted(enrollment_ids) for user_id, enrollment_ids in owners.items()}
+
+
+def retirement_states(user_ids):
+    """
+    Return ``{user_id: state}`` for those of the given users who asked to be retired.
+
+    ``state`` is the name of the retirement's current ``UserRetirementStatus`` state, or ``None`` when the status row
+    is gone: edx-platform deletes it once the retirement is complete and cleaned up. Cancelling a ``PENDING``
+    retirement deletes the ``UserRetirementRequest`` too (edx-platform's ``remove_pending_retirement_request``), so a
+    learner who cancelled is not returned. Outside the LMS, returns an empty dict.
+    """
+    if UserRetirementRequest is None:
+        return {}
+    states = {}
+    for chunk in _chunks(user_ids):
+        requested = set(UserRetirementRequest.objects.filter(user_id__in=chunk).values_list('user_id', flat=True))
+        current = dict(
+            UserRetirementStatus.objects.filter(user_id__in=requested)
+            .values_list('user_id', 'current_state__state_name')
+        )
+        states.update({user_id: current.get(user_id) for user_id in requested})
+    return states
+
+
+def count_survey_data(owners):
+    """
+    Return the number of rows per table that ``retire_learner_survey_data`` would delete for ``owners``.
+
+    ``owners`` maps user ids to their enrollment ids with responses, as ``survey_data_owners`` returns them. Answers
+    are not counted: whether one is deleted depends on whether other responses still use it at that time.
+    """
+    enrollment_ids = [enrollment_id for ids in owners.values() for enrollment_id in ids]
+    counts = {'learner_course_events': 0, 'course_reflections': 0, 'course_goals': 0}
+    for chunk in _chunks(owners):
+        counts['learner_course_events'] += LearnerCourseEvent.objects.filter(user_id__in=chunk).count()
+    for chunk in _chunks(enrollment_ids):
+        counts['course_reflections'] += CourseReflection.objects.filter(lms_enrollment_id__in=chunk).count()
+        counts['course_goals'] += CourseGoal.objects.filter(lms_enrollment_id__in=chunk).count()
+    return counts

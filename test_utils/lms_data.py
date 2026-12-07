@@ -18,8 +18,12 @@ def enroll(enrollment_id, user_id):
     )
 
 
-def request_retirement(user_id):
+def request_retirement(user_id, state=None):
     """
-    Create a retirement request for user ``user_id``.
+    Create a retirement request for user ``user_id``, with a retirement status in ``state`` unless it is ``None``.
     """
-    apps.get_model('user_api', 'UserRetirementRequest').objects.create(user=_user(user_id))
+    user = _user(user_id)
+    apps.get_model('user_api', 'UserRetirementRequest').objects.create(user=user)
+    if state is not None:
+        current_state = apps.get_model('user_api', 'RetirementState').objects.get_or_create(state_name=state)[0]
+        apps.get_model('user_api', 'UserRetirementStatus').objects.create(user=user, current_state=current_state)

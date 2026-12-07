@@ -14,6 +14,16 @@ Change Log
 Unreleased
 ~~~~~~~~~~
 
+[3.2.0]- 2026-12-08
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+* feat: add the `retire_survey_data_backlog` management command, which deletes the survey data
+  of learners whose retirement finished before the receiver was turned on. Learners still in the
+  cooling-off period are left alone. Dry run unless `--commit` is passed.
+* feat: with the `enterprise.retirement_receivers_v2` flag on, each `import_survey_data --commit`
+  run deletes the multiple-choice answers no response links to any more (for example an "Other"
+  text that a re-imported response replaced), which retirement could not find, 1,000 per
+  transaction.
+
 [3.1.0]- 2026-12-01
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 * feat: delete a retired learner's survey data on learner retirement (ENT-12476). A new
