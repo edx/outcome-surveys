@@ -357,17 +357,49 @@ class TestRetiredLearnersAreSkipped(TestCase):
         assert not LearnerCourseEvent.objects.get(pk=retired_event.pk).already_sent
 
 
-@pytest.mark.django_db
-class TestSaveAnswersLocking(TestCase):
+def _empty_survey_page(client, url):  # pylint: disable=unused-argument
     """
-    ``save_answers`` locks the answers it links the way retirement locks the answers it deletes.
+    Stand in for a SurveyMonkey page with no new responses.
+    """
+    return Mock(json=lambda: {'data': [], 'links': {}})
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('flag_on, commit, deleted', [
+    # Flag on and --commit: the import deletes the answers no response uses.
+    (True, True, True),
+    # Without --commit the import only reads SurveyMonkey, so it deletes nothing either.
+    (True, False, False),
+    # With the flag off, the import keeps them, as before.
+    (False, True, False),
+])
+def test_import_deletes_unused_answers_only_with_the_flag_on_and_commit(flag_on, commit, deleted):
+    MultiChoiceResponse.objects.create(answer='Left by an earlier edit')
+    args = ['--commit'] if commit else []
+    with override_waffle_flag(RETIREMENT_RECEIVERS_V2_FLAG, active=flag_on), \
+            patch.object(SurveyMonkeyApiClient, 'fetch_survey_responses', autospec=True,
+                         side_effect=_empty_survey_page), \
+            patch('outcome_surveys.management.commands.import_survey_data.Command.delete_survey_responses'):
+        call_command('import_survey_data', *args)
+
+    assert MultiChoiceResponse.objects.exists() is not deleted
+
+
+@pytest.mark.django_db
+class TestAnswersNoResponseUses(TestCase):
+    """
+    An answer a re-imported response replaced is no longer linked to any response, so retirement cannot find it.
     """
 
     def setUp(self):
         super().setUp()
         enroll(101, USER_ID)
         self.reflection = _reflection(101, 1)
+        MultiChoiceResponse.save_answers(self.reflection, 'online_learning_goals', ['Change careers', 'Learn to fly'])
         _reflection(201, 2)  # another learner's response, also 'Change careers'
+        # The learner edits their "Other" text, and the next import stores the response again.
+        MultiChoiceResponse.save_answers(self.reflection, 'online_learning_goals', ['Change careers', 'Learn to sail'])
+        MultiChoiceResponse.objects.create(answer='Left by an earlier edit')
 
     @staticmethod
     def _answers():
@@ -375,6 +407,56 @@ class TestSaveAnswersLocking(TestCase):
         Return the text of every stored answer.
         """
         return set(MultiChoiceResponse.objects.values_list('answer', flat=True))
+
+    def _import(self):
+        """
+        Run ``import_survey_data --commit`` with no new SurveyMonkey responses; return its log messages.
+        """
+        with patch.object(SurveyMonkeyApiClient, 'fetch_survey_responses', autospec=True,
+                          side_effect=_empty_survey_page), \
+                patch('outcome_surveys.management.commands.import_survey_data.Command.delete_survey_responses'), \
+                self.assertLogs('outcome_surveys.management.commands.import_survey_data', level='INFO') as logs:
+            call_command('import_survey_data', '--commit')
+        return [record.getMessage() for record in logs.records]
+
+    @override_waffle_flag(RETIREMENT_RECEIVERS_V2_FLAG, active=True)
+    def test_import_deletes_replaced_answers_then_retirement_deletes_the_current_one(self):
+        deleted = []
+
+        def capture(sender, instance, **kwargs):  # pylint: disable=unused-argument
+            deleted.append(instance.answer)
+
+        pre_delete.connect(capture, sender=MultiChoiceResponse)
+        self.addCleanup(pre_delete.disconnect, capture, sender=MultiChoiceResponse)
+
+        messages = self._import()
+
+        assert self._answers() == {'Change careers', 'Learn to sail'}
+        assert deleted == ['', '']  # blanked before they were deleted
+        assert '[IMPORT_SURVEY_DATA] Deleted 2 answers that no response uses.' in messages
+
+        assert retire_learner_survey_data(USER_ID)['answers'] == 1
+        assert self._answers() == {'Change careers'}
+
+    def test_import_keeps_them_with_the_flag_off(self):
+        messages = self._import()
+
+        assert 'Learn to fly' in self._answers()
+        assert 'Left by an earlier edit' in self._answers()
+        assert not any('answers that no response uses' in message for message in messages)
+
+    @override_waffle_flag(RETIREMENT_RECEIVERS_V2_FLAG, active=True)
+    def test_import_deletes_unused_answers_in_batches(self):
+        """
+        One transaction per batch keeps the locks small, which matters for the first run.
+        """
+
+        with patch.object(retirement, 'LOOKUP_CHUNK_SIZE', 1), \
+                patch.object(retirement, 'delete_unused_answers', wraps=retirement.delete_unused_answers) as delete:
+            messages = self._import()
+
+        assert delete.call_count == 2  # one answer per transaction
+        assert '[IMPORT_SURVEY_DATA] Deleted 2 answers that no response uses.' in messages
 
     def test_save_answers_locks_the_answers_it_finds_by_id_in_id_order(self):
         """

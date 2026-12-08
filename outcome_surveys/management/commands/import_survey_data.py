@@ -8,7 +8,7 @@ from django.core.management.base import BaseCommand
 
 from outcome_surveys.constants import ENROLLMENT_TYPE_B2B, ENROLLMENT_TYPE_B2C
 from outcome_surveys.models import CourseGoal, CourseReflection, SurveyExport
-from outcome_surveys.retirement import is_enrollment_of_retired_user
+from outcome_surveys.retirement import delete_all_unused_answers, is_enrollment_of_retired_user
 from outcome_surveys.surveymonkey_client import SurveyMonkeyApiClient, SurveyMonkeyDailyRateLimitConsumed
 from outcome_surveys.toggles import RETIREMENT_RECEIVERS_V2_FLAG
 
@@ -320,12 +320,19 @@ class Command(BaseCommand):
         Command's entry point.
         """
         # Read once per run: the import has no request, so edx-toggles reads the flag's "Everyone" setting.
-        self.retirement_v2 = RETIREMENT_RECEIVERS_V2_FLAG.is_enabled()
+        self.retirement_v2 = bool(options['commit'] and RETIREMENT_RECEIVERS_V2_FLAG.is_enabled())
         try:
             self.start_command(options)
             self.delete_survey_responses()
         except SurveyMonkeyDailyRateLimitConsumed:
             LOGGER.info("Consumed daily api call limit. Can not make more calls.")
+
+        if self.retirement_v2:
+            # An answer a re-imported response replaced (such as a changed "Other" text) is no longer linked to any
+            # response, so learner retirement would never find it. Behind the learner retirement flag, because this
+            # is a scheduled job.
+            deleted = delete_all_unused_answers()
+            LOGGER.info("[IMPORT_SURVEY_DATA] Deleted %d answers that no response uses.", deleted)
 
     def start_command(self, options):
         """
