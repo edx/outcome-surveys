@@ -29,7 +29,11 @@ charset-normalizer==3.4.2
     #   requests
     #   snowflake-connector-python
 click==8.2.1
-    # via edx-django-utils
+    # via
+    #   code-annotations
+    #   edx-django-utils
+code-annotations==2.3.2
+    # via edx-toggles
 cryptography==45.0.5
     # via
     #   pyopenssl
@@ -42,18 +46,27 @@ django==4.2.23
     #   django-model-utils
     #   django-waffle
     #   edx-django-utils
+    #   edx-toggles
     #   jsonfield
 django-crum==0.7.9
-    # via edx-django-utils
+    # via
+    #   edx-django-utils
+    #   edx-toggles
 django-model-utils==5.0.0
     # via -r requirements/base.in
 django-waffle==5.0.0
-    # via edx-django-utils
+    # via
+    #   edx-django-utils
+    #   edx-toggles
 dnspython==2.7.0
     # via pymongo
 edx-django-utils==8.0.0
-    # via -r requirements/base.in
+    # via
+    #   -r requirements/base.in
+    #   edx-toggles
 edx-opaque-keys==3.0.0
+    # via -r requirements/base.in
+edx-toggles==6.0.0
     # via -r requirements/base.in
 filelock==3.18.0
     # via snowflake-connector-python
@@ -61,12 +74,16 @@ idna==3.10
     # via
     #   requests
     #   snowflake-connector-python
+jinja2==3.1.6
+    # via code-annotations
 jmespath==1.0.1
     # via
     #   boto3
     #   botocore
 jsonfield==3.2.0
     # via -r requirements/base.in
+markupsafe==3.0.4
+    # via jinja2
 packaging==25.0
     # via snowflake-connector-python
 pbr==6.1.1
@@ -89,8 +106,12 @@ pyopenssl==25.1.0
     # via snowflake-connector-python
 python-dateutil==2.9.0.post0
     # via botocore
+python-slugify==9.2.0
+    # via code-annotations
 pytz==2025.2
     # via snowflake-connector-python
+pyyaml==6.0.4
+    # via code-annotations
 requests==2.32.4
     # via
     #   -r requirements/base.in
@@ -107,8 +128,11 @@ sqlparse==0.5.3
     # via django
 stevedore==5.4.1
     # via
+    #   code-annotations
     #   edx-django-utils
     #   edx-opaque-keys
+text-unidecode==1.3
+    # via python-slugify
 tomlkit==0.13.3
     # via snowflake-connector-python
 typing-extensions==4.14.1
@@ -118,7 +142,6 @@ typing-extensions==4.14.1
     #   snowflake-connector-python
 urllib3==2.2.3
     # via
-    #   -c https://raw.githubusercontent.com/edx/edx-lint/master/edx_lint/files/common_constraints.txt
     #   botocore
     #   requests
 

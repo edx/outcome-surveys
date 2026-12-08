@@ -6,5 +6,6 @@ django-model-utils        # Provides TimeStampedModel abstract base class
 jsonfield
 edx-opaque-keys
 edx-django-utils
+edx-toggles               # The enterprise.retirement_receivers_v2 waffle flag
 requests
 snowflake-connector-python
