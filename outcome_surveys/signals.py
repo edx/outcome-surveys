@@ -12,6 +12,8 @@ from outcome_surveys.constants import (
     SEGMENT_LEARNER_PASSED_COURSE_FIRST_TIME_EVENT_TYPE,
 )
 from outcome_surveys.models import LearnerCourseEvent
+from outcome_surveys.retirement import is_user_retired, retire_learner_survey_data
+from outcome_surveys.toggles import RETIREMENT_RECEIVERS_V2_FLAG
 from outcome_surveys.utils import optional_lms_import
 
 CourseEnrollment = optional_lms_import('common.djangoapps.student.models', 'CourseEnrollment')
@@ -64,6 +66,9 @@ def schedule_course_passed_first_time_follow_up_segment_event(
 ):
     """Listen for `SCHEDULE_FOLLOW_UP_SEGMENT_EVENT_FOR_COURSE_PASSED_FIRST_TIME` and schedule a follow up event."""
     log.info("[OUTCOME SURVEYS] Follow up signal received.")
+    if is_user_retired(user_id):
+        log.info("[OUTCOME SURVEYS] Follow up event not scheduled for retired user [%s].", user_id)
+        return
     follow_up_date = _create_follow_up_event(user_id, course_id, event_properties)
     if follow_up_date is None:
         log.info(
@@ -91,7 +96,7 @@ def schedule_course_certificate_awarded_follow_up_segment_event(
     **kwargs  # pylint: disable=unused-argument
 ):
     """Schedule a follow-up survey event on certificate award, for learners skipped by the grading path."""
-    if _follow_up_event_already_scheduled(user.id, course_key):
+    if _follow_up_event_already_scheduled(user.id, course_key) or is_user_retired(user.id):
         return
 
     course_title = ''
@@ -122,3 +127,16 @@ def schedule_course_certificate_awarded_follow_up_segment_event(
         status,
         follow_up_date
     )
+
+
+def retire_learner_outcome_survey_data(sender, user, **kwargs):  # pylint: disable=unused-argument
+    """
+    Handle USER_RETIRE_LMS_CRITICAL: delete the retiring learner's follow-up events and survey responses.
+
+    Behind the ``enterprise.retirement_receivers_v2`` waffle flag, the kill switch shared with edx-enterprise and
+    learner-pathway-progress. With the flag off, nothing changes. Logs only counts and the user id.
+    """
+    if not RETIREMENT_RECEIVERS_V2_FLAG.is_enabled():
+        return
+    counts = retire_learner_survey_data(user.id)
+    log.info('[Learner Retirement] Deleted outcome survey data for lms_user_id=%s: %s', user.id, counts)

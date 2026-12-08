@@ -5,6 +5,7 @@ In a real-world use case, apps in this project are installed into other
 Django applications, so these settings will not be used.
 """
 
+import sys
 from os.path import abspath, dirname, join
 
 
@@ -14,6 +15,9 @@ def root(*args):
     """
     return join(abspath(dirname(__file__)), *args)
 
+
+# Stand-ins for the LMS models outcome_surveys reads, at their LMS import paths.
+sys.path.append(root('test_utils', 'lms'))
 
 DATABASES = {
     'default': {
@@ -33,6 +37,9 @@ INSTALLED_APPS = (
     'django.contrib.messages',
     'django.contrib.sessions',
     'outcome_surveys',
+    'waffle',
+    'common.djangoapps.student',
+    'openedx.core.djangoapps.user_api',
 )
 
 LOCALE_PATHS = [

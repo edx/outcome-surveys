@@ -57,8 +57,10 @@ click==8.2.1
     #   -r requirements/test.txt
     #   code-annotations
     #   edx-django-utils
-code-annotations==2.3.0
-    # via -r requirements/test.txt
+code-annotations==2.3.2
+    # via
+    #   -r requirements/test.txt
+    #   edx-toggles
 coverage[toml]==7.9.2
     # via
     #   -r requirements/test.txt
@@ -67,6 +69,7 @@ cryptography==45.0.5
     # via
     #   -r requirements/test.txt
     #   pyopenssl
+    #   secretstorage
     #   snowflake-connector-python
 django==4.2.23
     # via
@@ -76,17 +79,20 @@ django==4.2.23
     #   django-model-utils
     #   django-waffle
     #   edx-django-utils
+    #   edx-toggles
     #   jsonfield
 django-crum==0.7.9
     # via
     #   -r requirements/test.txt
     #   edx-django-utils
+    #   edx-toggles
 django-model-utils==5.0.0
     # via -r requirements/test.txt
 django-waffle==5.0.0
     # via
     #   -r requirements/test.txt
     #   edx-django-utils
+    #   edx-toggles
 dnspython==2.7.0
     # via
     #   -r requirements/test.txt
@@ -101,8 +107,12 @@ docutils==0.21.2
     #   restructuredtext-lint
     #   sphinx
 edx-django-utils==8.0.0
-    # via -r requirements/test.txt
+    # via
+    #   -r requirements/test.txt
+    #   edx-toggles
 edx-opaque-keys==3.0.0
+    # via -r requirements/test.txt
+edx-toggles==6.0.0
     # via -r requirements/test.txt
 filelock==3.18.0
     # via
@@ -129,6 +139,10 @@ jaraco-context==6.0.1
     # via keyring
 jaraco-functools==4.2.1
     # via keyring
+jeepney==0.9.0
+    # via
+    #   keyring
+    #   secretstorage
 jinja2==3.1.6
     # via
     #   -r requirements/test.txt
@@ -145,7 +159,7 @@ keyring==25.6.0
     # via twine
 markdown-it-py==3.0.0
     # via rich
-markupsafe==3.0.2
+markupsafe==3.0.4
     # via
     #   -r requirements/test.txt
     #   jinja2
@@ -231,7 +245,7 @@ python-dateutil==2.9.0.post0
     # via
     #   -r requirements/test.txt
     #   botocore
-python-slugify==8.0.4
+python-slugify==9.2.0
     # via
     #   -r requirements/test.txt
     #   code-annotations
@@ -239,7 +253,7 @@ pytz==2025.2
     # via
     #   -r requirements/test.txt
     #   snowflake-connector-python
-pyyaml==6.0.2
+pyyaml==6.0.4
     # via
     #   -r requirements/test.txt
     #   code-annotations
@@ -267,6 +281,8 @@ s3transfer==0.13.1
     # via
     #   -r requirements/test.txt
     #   boto3
+secretstorage==3.5.0
+    # via keyring
 six==1.17.0
     # via
     #   -r requirements/test.txt
@@ -331,7 +347,6 @@ typing-extensions==4.14.1
     #   snowflake-connector-python
 urllib3==2.2.3
     # via
-    #   -c https://raw.githubusercontent.com/edx/edx-lint/master/edx_lint/files/common_constraints.txt
     #   -r requirements/test.txt
     #   botocore
     #   requests

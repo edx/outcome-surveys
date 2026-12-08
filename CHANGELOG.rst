@@ -14,6 +14,29 @@ Change Log
 Unreleased
 ~~~~~~~~~~
 
+[3.1.0]- 2026-12-01
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+* feat: delete a retired learner's survey data on learner retirement (ENT-12476). A new
+  `USER_RETIRE_LMS_CRITICAL` receiver blanks, then deletes, the learner's `LearnerCourseEvent`
+  rows (by user id) and `CourseReflection` and `CourseGoal` responses (by the learner's LMS
+  enrollment ids), and the multiple-choice answers only those responses used (such as the
+  learner's own "Other" text). It is behind the `enterprise.retirement_receivers_v2` waffle flag, the kill
+  switch shared with edx-enterprise and learner-pathway-progress.
+* feat: with the `enterprise.retirement_receivers_v2` flag on, `import_survey_data` looks up
+  existing answers first and locks them by id, in id order, like retirement, so the two never
+  race or deadlock; with it off, answers are stored as before. The import reads the flag once
+  per run. The database-error log of `save_answers` no longer includes the answer text.
+* chore: add migration 0007 for the model changes already on master (help text and choices
+  only; no schema change).
+* feat: add an index on `LearnerCourseEvent.user_id` (migration 0008), which retirement deletes by.
+* chore: depend on edx-toggles, for the `enterprise.retirement_receivers_v2` flag.
+* feat: retired learners are skipped when survey data is created or sent: the follow-up
+  receivers, `import_survey_data`, `send_learning_time_achieved_segment_events` and
+  `send_follow_up_segment_events_for_passed_learners`.
+* fix: PII annotations now mark `LearnerCourseEvent`, `CourseReflection` and `CourseGoal` as
+  holding a learner id and free text, and `MultiChoiceResponse` as possibly holding a learner's
+  "Other" text.
+
 [3.0.6]- 2026-08-11
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 * feat: added Django 5.2 tox and CI compatibility checks

@@ -8,7 +8,9 @@ from django.core.management.base import BaseCommand
 
 from outcome_surveys.constants import ENROLLMENT_TYPE_B2B, ENROLLMENT_TYPE_B2C
 from outcome_surveys.models import CourseGoal, CourseReflection, SurveyExport
+from outcome_surveys.retirement import is_enrollment_of_retired_user
 from outcome_surveys.surveymonkey_client import SurveyMonkeyApiClient, SurveyMonkeyDailyRateLimitConsumed
+from outcome_surveys.toggles import RETIREMENT_RECEIVERS_V2_FLAG
 
 LOGGER = logging.getLogger(__name__)
 
@@ -20,6 +22,9 @@ class Command(BaseCommand):
     """
 
     help = 'Import survey data from SurveyMonkey'
+
+    # The enterprise.retirement_receivers_v2 flag, read once per run in handle().
+    retirement_v2 = False
 
     def add_arguments(self, parser):
         """
@@ -304,16 +309,18 @@ class Command(BaseCommand):
         """
         # Course Reflection surveys for B2B and B2C
         if survey_id in (505286548, 507302428):
-            CourseReflection.save_response(cleaned_survey_response)
+            CourseReflection.save_response(cleaned_survey_response, lock_answers=self.retirement_v2)
 
         # Learner Course Goal surveys for B2B and B2C
         if survey_id in (402311594, 505288401):
-            CourseGoal.save_response(cleaned_survey_response)
+            CourseGoal.save_response(cleaned_survey_response, lock_answers=self.retirement_v2)
 
     def handle(self, *args, **options):
         """
         Command's entry point.
         """
+        # Read once per run: the import has no request, so edx-toggles reads the flag's "Everyone" setting.
+        self.retirement_v2 = RETIREMENT_RECEIVERS_V2_FLAG.is_enabled()
         try:
             self.start_command(options)
             self.delete_survey_responses()
@@ -359,16 +366,25 @@ class Command(BaseCommand):
 
                     cleaned_survey_response = self.clean_survey_response(survey_schema, survey_response)
 
-                    if commit_to_db:
-                        self.store_survey_response(survey_id, cleaned_survey_response)
+                    if commit_to_db and is_enrollment_of_retired_user(cleaned_survey_response["lms_enrollment_id"]):
+                        # Learner retirement deleted this learner's responses; do not store them again.
+                        LOGGER.info(
+                            "%s Skipped a response of a retired learner. Survey: [%s], SurveyResponseId: [%s]",
+                            log_prefix,
+                            survey_id,
+                            cleaned_survey_response["survey_response_id"],
+                        )
+                    else:
+                        if commit_to_db:
+                            self.store_survey_response(survey_id, cleaned_survey_response)
 
-                    LOGGER.info(
-                        "%s Data exported for. Survey: [%s], SurveyResponseId: [%s], LMSEnrollmentId: [%s]",
-                        log_prefix,
-                        survey_id,
-                        cleaned_survey_response["survey_response_id"],
-                        cleaned_survey_response["lms_enrollment_id"],
-                    )
+                        LOGGER.info(
+                            "%s Data exported for. Survey: [%s], SurveyResponseId: [%s], LMSEnrollmentId: [%s]",
+                            log_prefix,
+                            survey_id,
+                            cleaned_survey_response["survey_response_id"],
+                            cleaned_survey_response["lms_enrollment_id"],
+                        )
 
                     date_modified = survey_response['date_modified']
 
